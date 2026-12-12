@@ -16,9 +16,14 @@
 
 from datetime import date, timedelta
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastmcp.exceptions import ToolError
+from google.ads.googleads.errors import GoogleAdsException
+from google.ads.googleads.v26.errors.types.errors import GoogleAdsFailure
+from google.ads.googleads.v26.services.types.geo_target_constant_service import (
+    SuggestGeoTargetConstantsResponse,
+)
 from google.ads.googleads.v26.services.types.google_ads_service import (
     GoogleAdsRow as Row,
 )
@@ -27,6 +32,7 @@ from ads_mcp.tools import (
     ad_groups,
     ads,
     asset_links,
+    campaign_targeting,
     campaigns,
     conversions,
     keywords,
@@ -50,9 +56,15 @@ class ReportTest(AdsTest):
             ),
             Row(),
         ]
-        result, empty = reports.campaign_performance(
+        self.search_responses(("report", self.service.search.return_value))
+        data = reports.campaign_performance(
             CUSTOMER_ID, campaign_id=1, limit=50
         )
+        self.assertEqual(data["request_id"], "report")
+        self.assertEqual(data["row_count"], 2)
+        result, empty = data["rows"]
+        self.assertNotIn("request_id", result)
+        self.assertNotIn("request_id", empty)
         for key, value in dict(
             cost=25, ctr=0.1, average_cpc=2.5, cpa=12.5, roas=4
         ).items():
@@ -67,6 +79,7 @@ class ReportTest(AdsTest):
     def test_report_shapes_and_conditions(self):
         self.service.search.return_value = [Row()]
         for fn in [
+            reports.campaign_performance,
             reports.ad_group_performance,
             reports.keyword_performance,
             reports.ad_performance,
@@ -74,10 +87,20 @@ class ReportTest(AdsTest):
             reports.impression_share,
             reports.device_performance,
             reports.geo_performance,
+            reports.conversion_action_breakdown,
         ]:
             with self.subTest(fn=fn.__name__):
                 rows = fn(CUSTOMER_ID, "2026-01-01", "2026-01-31", 1, 2, 50)
-                self.assertIn("roas", rows[0])
+                if fn != reports.conversion_action_breakdown:
+                    self.assertIn("roas", rows["rows"][0])
+                selected = (
+                    self.query.split(" FROM ")[0]
+                    .removeprefix("SELECT ")
+                    .split(", ")
+                )
+                for key in ["campaign.id", "campaign.name", "ad_group.id"]:
+                    self.assertEqual(selected.count(key), 1)
+                self.assertNotIn("segments.date", selected)
                 where = self.query.split(" WHERE ")[1]
                 self.assertIn("ad_group.id = 2", where)
                 self.assertIn("BETWEEN '2026-01-01' AND '2026-01-31'", where)
@@ -89,14 +112,37 @@ class ReportTest(AdsTest):
             "metrics.search_budget_lost_impression_share", self.query
         )
 
-    def test_geo_resolution(self):
-        self.service.search.side_effect = [
-            [Row(geographic_view={"country_criterion_id": 1})],
-            [Row(geo_target_constant={"id": 1, "name": "Country"})],
+    def test_search_term_segments(self):
+        self.service.search.return_value = [
+            Row(
+                search_term_view={"search_term": "shirts", "status": "ADDED"},
+                segments={
+                    "search_term_match_type": "NEAR_EXACT",
+                    "keyword": {
+                        "info": {"text": "shirt", "match_type": "EXACT"}
+                    },
+                },
+            )
         ]
-        self.assertEqual(
-            reports.geo_performance(CUSTOMER_ID)[0]["country_name"], "Country"
+        row = reports.search_terms(CUSTOMER_ID)["rows"][0]
+        self.assertNotIn("segments.match_type", self.query)
+        self.assertEqual(row["search_term_view.search_term"], "shirts")
+        self.assertEqual(row["search_term_view.status"], "ADDED")
+        self.assertEqual(row["segments.search_term_match_type"], "NEAR_EXACT")
+        self.assertEqual(row["segments.keyword.info.text"], "shirt")
+        self.assertEqual(row["segments.keyword.info.match_type"], "EXACT")
+
+    def test_geo_resolution(self):
+        self.search_responses(
+            ("main", [Row(geographic_view={"country_criterion_id": 1})]),
+            ("lookup", [Row(geo_target_constant={"id": 1, "name": "Country"})]),
         )
+        data = reports.geo_performance(CUSTOMER_ID)
+        self.assertEqual(data["request_id"], "main")
+        self.assertEqual(data["rows"][0]["country_name"], "Country")
+        self.assertIn("campaign.id", data["rows"][0])
+        self.assertIn("campaign.name", data["rows"][0])
+        self.assertNotIn("ad_group.id", data["rows"][0])
 
     def test_conversion_breakdown_excludes_cost(self):
         self.service.search.return_value = [Row()]
@@ -157,10 +203,76 @@ class ReportTest(AdsTest):
             reports.list_recommendations,
         ):
             with self.subTest(fn=fn.__name__):
-                json.dumps(fn(CUSTOMER_ID))
+                data = fn(CUSTOMER_ID)
+                self.assertEqual(set(data), {"request_id", "row_count", "rows"})
+                self.assertEqual(data["row_count"], 1)
+                self.assertNotIn("request_id", data["rows"][0])
+                json.dumps(data)
         for level in ("CAMPAIGN", "AD_GROUP", "SHARED_SET"):
             keywords.list_negative_keywords(CUSTOMER_ID, level, 1)
         self.service.mutate.assert_not_called()
+
+    def test_filtered_lists_select_referenced_fields(self):
+        both = dict(campaign_id=1, ad_group_id=2)
+        for fn, kwargs, fields in (
+            (campaigns.list_campaigns, dict(campaign_id=1), ["campaign.id"]),
+            (pmax.list_asset_groups, dict(campaign_id=1), ["campaign.id"]),
+            (ad_groups.list_ad_groups, both, ["campaign.id", "ad_group.id"]),
+            (ads.list_ads, both, ["campaign.id", "ad_group.id"]),
+            (keywords.list_keywords, both, ["campaign.id", "ad_group.id"]),
+            (
+                keywords.list_negative_keywords,
+                dict(level="AD_GROUP", target_id=2),
+                ["ad_group.id"],
+            ),
+            (
+                keywords.list_negative_keywords,
+                dict(level="CAMPAIGN", target_id=1),
+                ["campaign.id"],
+            ),
+            (
+                keywords.list_negative_keywords,
+                dict(level="SHARED_SET", target_id=3),
+                ["shared_set.id", "shared_set.type"],
+            ),
+        ):
+            with self.subTest(fn=fn.__name__, kwargs=kwargs):
+                fn(CUSTOMER_ID, **kwargs)
+                selected = (
+                    self.query.split(" FROM ")[0]
+                    .removeprefix("SELECT ")
+                    .split(", ")
+                )
+                for field in fields:
+                    self.assertEqual(selected.count(field), 1)
+
+    def test_empty_lists_have_an_envelope(self):
+        for fn, args in (
+            (keywords.list_shared_negative_sets, ()),
+            (accounts.get_account_details, ()),
+            (asset_links.list_asset_links, ("CUSTOMER",)),
+            (pmax.list_asset_group_assets, (4,)),
+            (reports.change_history, ()),
+            (reports.search_terms, ()),
+        ):
+            with self.subTest(fn=fn.__name__):
+                self.search_responses(("empty", []))
+                self.assertEqual(
+                    fn(CUSTOMER_ID, *args),
+                    {"request_id": "empty", "row_count": 0, "rows": []},
+                )
+
+    def test_geo_suggestion_envelope(self):
+        service = self.client.get_service.return_value = MagicMock()
+        service.suggest_geo_target_constants.return_value = (
+            SuggestGeoTargetConstantsResponse(
+                geo_target_constant_suggestions=[{"search_term": "Boston"}]
+            )
+        )
+        data = campaign_targeting.search_geo_targets(CUSTOMER_ID, ["Boston"])
+        self.assertEqual(data["row_count"], 1)
+        self.assertIn("request_id", data)
+        self.assertNotIn("request_id", data["rows"][0])
 
     @patch.dict("os.environ", GOOGLE_ADS_LOGIN_CUSTOMER_ID="9999999999")
     def test_probe_manager_and_direct_access(self):
@@ -171,7 +283,7 @@ class ReportTest(AdsTest):
                 customer_user_access={"access_role": "ADMIN"},
             )
         ]
-        manager, direct = accounts.check_account_access(CUSTOMER_ID)
+        manager, direct = accounts.check_account_access(CUSTOMER_ID)["rows"]
         self.assertEqual(manager["login_customer_id"], "9999999999")
         self.assertEqual(direct["route"], "direct")
         self.assertEqual(direct["access_role"], "ADMIN")
@@ -181,3 +293,49 @@ class ReportTest(AdsTest):
         self.assertEqual(self.service.mutate.call_count, 2)
         for call in self.service.mutate.call_args_list:
             self.assertTrue(call.kwargs["request"].validate_only)
+
+    def test_probe_without_email_lists_only_ids_and_roles(self):
+        roles = [
+            {"user_id": 1, "access_role": "ADMIN"},
+            {"user_id": 2, "access_role": "READ_ONLY"},
+        ]
+        self.search_responses(
+            ("customer", [Row()]),
+            (
+                "roles",
+                [
+                    Row(
+                        customer_user_access={
+                            **r,
+                            "email_address": "private@example.org",
+                        }
+                    )
+                    for r in roles
+                ],
+            ),
+        )
+        data = accounts.check_account_access(CUSTOMER_ID, login_customer_id="")
+        self.assertEqual(data["request_id"], "customer")
+        route = data["rows"][0]
+        self.assertIsNone(route["access_role"])
+        self.assertIn("email", route["role_error"])
+        self.assertEqual(route["account_user_roles"], roles)
+        self.assertNotIn("email_address", self.query)
+        self.assertTrue(route["validate_only_succeeded"])
+        self.assertTrue(self.request.validate_only)
+
+    def test_probe_runs_even_when_role_list_is_denied(self):
+        self.service.search.side_effect = [
+            [Row()],
+            GoogleAdsException(
+                MagicMock(),
+                MagicMock(),
+                GoogleAdsFailure(errors=[{"message": "denied"}]),
+                "req",
+            ),
+        ]
+        route = accounts.check_account_access(
+            CUSTOMER_ID, login_customer_id=""
+        )["rows"][0]
+        self.assertIn("denied", route["account_user_roles_error"])
+        self.assertTrue(route["validate_only_succeeded"])

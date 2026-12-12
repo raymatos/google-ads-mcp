@@ -281,6 +281,60 @@ class ManagementTest(AdsTest):
         )
         self.assertTrue(self.request.validate_only)
 
+    def test_matching_budget_skips_mutate_and_shared_lookup(self):
+        self.service.search.return_value = [
+            Row(
+                campaign_budget={
+                    "amount_micros": 2500001,
+                    "delivery_method": "STANDARD",
+                }
+            )
+        ]
+        for changes in (
+            dict(daily_budget=2.500001),
+            dict(delivery_method="STANDARD"),
+            dict(daily_budget=2.500001, delivery_method="STANDARD"),
+        ):
+            result = json.loads(
+                campaigns.update_campaign_budget(
+                    CUSTOMER_ID, budget_id=4, **changes
+                )
+            )
+            self.assertEqual(result["status"], "NO_OP")
+            self.assertIn("2.500001", result["message"])
+            self.assertEqual(result["change_items"], [])
+        self.assertEqual(self.service.search.call_count, 3)
+        self.service.mutate.assert_not_called()
+
+    def test_budget_only_updates_changed_fields(self):
+        self.service.search.side_effect = [
+            [Row(campaign={"campaign_budget": ROOT + "/campaignBudgets/4"})],
+            [
+                Row(
+                    campaign_budget={
+                        "amount_micros": 2500000,
+                        "delivery_method": "STANDARD",
+                    }
+                )
+            ],
+            [],
+        ]
+        data = json.loads(
+            campaigns.update_campaign_budget(
+                CUSTOMER_ID,
+                campaign_id=2,
+                daily_budget=3,
+                delivery_method="STANDARD",
+            )
+        )
+        self.assertEqual(
+            list(
+                self.operations[0].campaign_budget_operation.update_mask.paths
+            ),
+            ["amount_micros"],
+        )
+        self.assertNotIn("delivery_method", str(data["change_items"]))
+
     def test_commit_rechecks_review_and_returns_resource_and_request_id(self):
         rn = ROOT + "/campaigns/1"
         self.service.search.return_value = [Row(campaign={"name": "old"})]
@@ -366,9 +420,43 @@ class ManagementTest(AdsTest):
     def test_remove_requires_confirmation(self):
         with self.assertRaisesRegex(ToolError, "confirm_remove"):
             campaigns.set_campaign_status(CUSTOMER_ID, 1, "REMOVED")
+        self.service.search.assert_not_called()
+        self.service.search.return_value = [Row(campaign={"status": "PAUSED"})]
         campaigns.set_campaign_status(CUSTOMER_ID, 1, "REMOVED", True)
         self.assertEqual(
             self.operations[0].campaign_operation.remove, ROOT + "/campaigns/1"
+        )
+
+    def test_matching_status_setters_skip_mutate(self):
+        for fn, resource, ids, status in (
+            (campaigns.set_campaign_status, "campaign", [1], "REMOVED"),
+            (ad_groups.set_ad_group_status, "ad_group", [1], "ENABLED"),
+            (ads.set_ad_status, "ad_group_ad", [1, 2], "PAUSED"),
+            (pmax.set_asset_group_status, "asset_group", [1], "PAUSED"),
+        ):
+            with self.subTest(resource=resource):
+                self.service.search.return_value = [
+                    Row({resource: {"status": status}})
+                ]
+                result = json.loads(
+                    fn(CUSTOMER_ID, *ids, status, confirm_remove=True)
+                )
+                self.assertEqual(result["status"], "NO_OP")
+                self.assertIn(status, result["message"])
+                self.assertEqual(result["change_items"], [])
+        self.service.mutate.assert_not_called()
+
+    def test_changed_status_reads_once_and_proposes_update(self):
+        self.service.search.return_value = [Row(campaign={"status": "PAUSED"})]
+        result = json.loads(
+            campaigns.set_campaign_status(CUSTOMER_ID, 1, "ENABLED")
+        )
+        self.service.search.assert_called_once()
+        self.assertEqual(
+            result["change_items"][0]["original_value_readable"], "PAUSED"
+        )
+        self.assertEqual(
+            self.operations[0].campaign_operation.update.status.name, "ENABLED"
         )
 
     def test_schedule_geo_and_language(self):

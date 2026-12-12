@@ -59,7 +59,7 @@ def list_keywords(
     """List non-removed positive keywords, criterion IDs, bids, status and
     final URLs. Narrow by campaign and/or ad group ID.
     """
-    return Session(customer_id, login_customer_id).rows(
+    return Session(customer_id, login_customer_id).list_rows(
         "ad_group_criterion",
         _FIELDS,
         _POSITIVE + filters(campaign_id, ad_group_id),
@@ -94,7 +94,7 @@ def list_negative_keywords(
         conditions.append(
             "shared_set.type IN ('NEGATIVE_KEYWORDS','ACCOUNT_LEVEL_NEGATIVE_KEYWORDS')"
         )
-    return Session(customer_id, login_customer_id).rows(
+    return Session(customer_id, login_customer_id).list_rows(
         resource,
         ["resource_name", "criterion_id", "keyword.text", "keyword.match_type"],
         conditions,
@@ -111,7 +111,7 @@ def list_shared_negative_sets(
     """List shared negative keyword and placement sets with IDs, status, member
     counts and reference counts.
     """
-    return Session(customer_id, login_customer_id).rows(
+    return Session(customer_id, login_customer_id).list_rows(
         "shared_set",
         [
             "resource_name",

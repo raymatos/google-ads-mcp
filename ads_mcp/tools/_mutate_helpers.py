@@ -116,6 +116,22 @@ def filters(campaign_id=None, ad_group_id=None):
     ]
 
 
+def envelope(rows, request_id):
+    """Keep request metadata even when a read returns no rows."""
+    return {"request_id": request_id, "row_count": len(rows), "rows": rows}
+
+
+def no_op(detail=""):
+    return json.dumps(
+        {
+            "status": "NO_OP",
+            "message": "Already in the requested state, nothing to do."
+            + (f" {detail}" if detail else ""),
+            "change_items": [],
+        }
+    )
+
+
 def plain(value):
     if isinstance(value, Enum):
         return value.name
@@ -182,8 +198,6 @@ class _RequestID(grpc.UnaryUnaryClientInterceptor):
 class Session:
     """A single invocation. Keep request metadata and clients local to it."""
 
-    include_search_id = True
-
     def __init__(self, customer_id, login_customer_id):
         self.cid = utils.clean_customer_id(customer_id)
         if not self.cid:
@@ -215,7 +229,18 @@ class Session:
         self, resource, fields, conditions=(), limit=None, order=None
     ) -> list[dict]:
         """Select a fixed list of fields. Callers validate IDs and quote literals."""
-        query = f"SELECT {', '.join(fields)} FROM {resource}"
+        # Each condition starts with a field path. GAQL requires referenced
+        # resource fields in SELECT, but selecting segments.date splits totals.
+        selected = list(fields)
+        for condition in conditions:
+            path = condition.partition(" ")[0]
+            owner = path.partition(".")[0]
+            if (
+                owner not in (resource, "segments", "metrics")
+                and path not in selected
+            ):
+                selected.append(path)
+        query = f"SELECT {', '.join(selected)} FROM {resource}"
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
         if order:
@@ -226,13 +251,10 @@ class Session:
             query += f" LIMIT {limit}"
         try:
             rows = self.service.search(customer_id=self.cid, query=query)
-            results = []
-            for row in rows:
-                output = display({key: field(row, key) for key in fields})
-                if self.include_search_id and self.metadata.request_id:
-                    output["request_id"] = self.metadata.request_id
-                results.append(output)
-            return results
+            return [
+                display({key: field(row, key) for key in fields})
+                for row in rows
+            ]
         except GoogleAdsException as exc:
             raise ToolError(safety.format_error(exc)) from exc
 
@@ -243,6 +265,10 @@ class Session:
             resource, [prefix + k for k in fields], conditions, limit
         )
         return [{k.removeprefix(prefix): v for k, v in r.items()} for r in rows]
+
+    def list_rows(self, resource, fields, conditions=(), limit=None) -> dict:
+        rows = self.rows(resource, fields, conditions, limit)
+        return envelope(rows, self.metadata.request_id)
 
     def one(self, resource, fields, conditions=()) -> dict:
         rows = self.rows(resource, fields, conditions, 2)
@@ -262,9 +288,6 @@ class Session:
 
 class Batch(Session):
     """Construct one atomic request and bind the review (including old values) to it."""
-
-    # Query request IDs change between proposal and confirmation.
-    include_search_id = False
 
     def __init__(self, customer_id, login_customer_id, validate_only, checksum):
         safety.check_mutation(validate_only)
@@ -322,12 +345,17 @@ class Batch(Session):
 
     def status(self, resource, rn, status, confirm_remove):
         status = choice(status, ChangeStatus.__members__)
+        if status == "REMOVED" and not confirm_remove:
+            raise ToolError("REMOVED requires confirm_remove=True.")
+        old = self.one(
+            resource, ["status"], [f"{resource}.resource_name = {quote(rn)}"]
+        )
+        if old["status"] == status:
+            return no_op(f"Current status is {status}.")
         if status == "REMOVED":
-            if not confirm_remove:
-                raise ToolError("REMOVED requires confirm_remove=True.")
             self.remove(resource, rn)
         else:
-            self.update(resource, rn, {"status": status})
+            self.update(resource, rn, {"status": status}, before=old)
         return self.run()
 
     def run(self) -> str:

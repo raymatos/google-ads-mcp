@@ -28,6 +28,7 @@ from ads_mcp.tools._mutate_helpers import (
     Batch,
     Session,
     choice,
+    envelope,
     filters,
     plain,
     present,
@@ -56,15 +57,15 @@ def search_geo_targets(
         response = session.get_service(
             "GeoTargetConstantService"
         ).suggest_geo_target_constants(request=request)
-        return [
+        rows = [
             {
-                "request_id": session.metadata.request_id,
                 "geo": plain(s.geo_target_constant),
                 "reach": s.reach,
                 "term": s.search_term,
             }
             for s in response.geo_target_constant_suggestions
         ]
+        return envelope(rows, session.metadata.request_id)
     except GoogleAdsException as exc:
         raise ToolError(safety.format_error(exc)) from exc
 

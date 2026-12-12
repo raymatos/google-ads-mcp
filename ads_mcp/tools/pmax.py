@@ -16,7 +16,13 @@
 
 from fastmcp import FastMCP
 from mcp.types import ToolAnnotations
-from ads_mcp.tools._mutate_helpers import Session, Batch, filters, ChangeStatus
+from ads_mcp.tools._mutate_helpers import (
+    Session,
+    Batch,
+    envelope,
+    filters,
+    ChangeStatus,
+)
 from ads_mcp.tools.asset_links import links, change_links
 
 server = FastMCP("pmax")
@@ -30,7 +36,7 @@ def list_asset_groups(
     login_customer_id: str | int | None = None,
 ):
     """List PMax asset groups with campaign, status, paths and landing URLs."""
-    return Session(customer_id, login_customer_id).rows(
+    return Session(customer_id, login_customer_id).list_rows(
         "asset_group",
         [
             "resource_name",
@@ -58,13 +64,15 @@ def list_asset_group_assets(
     """List active and paused asset group links and their roles. Optionally
     filter by field type.
     """
-    return links(
-        Session(customer_id, login_customer_id),
+    session = Session(customer_id, login_customer_id)
+    rows = links(
+        session,
         "asset_group",
         asset_group_id,
         field_type,
         limit,
     )
+    return envelope(rows, session.metadata.request_id)
 
 
 @server.tool(

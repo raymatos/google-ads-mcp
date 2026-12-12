@@ -22,6 +22,18 @@ Set these variables in the server process. Keep credentials and secrets outside 
 
 Each new tool accepts a customer ID like `1234567890` or `123-456-7890` and optional `login_customer_id`. Other IDs are numeric. Start with `customers_list_accessible_customers`. Then try `accounts_check_account_access` for a client. It checks the configured manager if present and direct access. It reports a role only when it can match the credential email to a visible user-access row.
 
+When ADC exposes no email, each readable route has `access_role: null` and a `role_error`. If permitted, `account_user_roles` lists visible users by `user_id` and `access_role` only. These roles cannot identify the caller. If the lookup fails, `account_user_roles_error` records the failure and the probe still runs. Use `validate_only_succeeded` as the authoritative write-permission check for the label probe on that route.
+
+## Read results
+
+Read the `rows` array from each i9 read, list or report, including account details and geo suggestions. The envelope includes the number of rows returned and one request ID, which is null if unavailable. For example, an empty shared negative set list returns
+
+```json
+{"request_id": "example-id", "row_count": 0, "rows": []}
+```
+
+Geo reports use the performance query's ID. The access check uses the first available successful customer read ID. `conversions_list_campaign_conversion_goals` keeps its named `goals` and `config` sections with a top-level `request_ids` map keyed by section. Upstream tools retain their original response formats.
+
 ## Mutation modes
 
 | Mode | Behavior |
@@ -50,6 +62,8 @@ For example, propose a Search campaign and private budget together with `campaig
 ```
 
 Campaigns, ad groups, RSAs and positive keywords default to `PAUSED`. Explicitly request `ENABLED` to enable them. Status tools require `confirm_remove=true` for `REMOVED`. Use account currency amounts such as 1.25 for 1250000 micros. The tools reject negative and sub-micro amounts and show both units and micros for micro-denominated fields. ROAS is a ratio, so 3 means 300%.
+
+Campaign goal setters, campaign budget updates and the campaign, ad group, ad and asset group status setters read current values first. They omit unchanged fields. When everything matches, they return `status: "NO_OP"`, a message and empty `change_items`. They skip the mutate call and issue no checksum. Budget no-op messages include the current amount in account currency and micros.
 
 Duplicate checks cover campaign and derived budget names, ad group names within a campaign, keyword text and match type within a group, criteria, links and custom goal names or action sets. RSA creation accepts `allow_duplicate` to bypass its creative comparison. Google still enforces its own constraints. Use `[blue shirt]` for EXACT and `"blue shirt"` for PHRASE in positive or negative keyword text. Plain text needs an explicit match type.
 
@@ -132,9 +146,10 @@ Duplicate checks cover campaign and derived budget names, ad group names within 
 - **Performance Max.** Creation builds a campaign shell only. It can fail if additional brand settings or assets are required. A complete new group requires an atomic mutation with temporary IDs, minimum text and image assets and any required campaign-level brand links. There is no `create_asset_group` tool because the requirements vary with feeds and brand guidelines. Create the initial group through Google Ads, then edit it or link assets here.
 - **Bidding and targeting.** Enhanced CPC is deprecated. v26 still exposes the manual CPC flag, but Google can reject it, particularly on Search and Display. Ad group targeting covers device multipliers and audience Observation/Targeting. Individual demographic and audience bid modifiers are outside this implementation. Use quarter-hour schedules with up to six intervals per weekday. Split overnight windows at midnight.
 - **Ads and tracking.** RSA edits use an ad update operation with leaf field masks. Supplied text lists replace their assets and pins. Customers have a tracking template and suffix but no URL custom parameters. At lower levels, supplying custom parameters replaces the entire list. UTM inputs build a replacement suffix.
-- **Conversions.** The fork conservatively restricts GA4, Firebase, Floodlight, Universal Analytics and third-party app imports to primary/secondary and status changes. Edit names, values, counting, windows and other source-controlled fields at the source. Google may impose further restrictions. Edit manager-owned actions with the owner as target customer. A manager login alone does not transfer ownership. System-defined actions without owners are treated as read-only.
-- **Goals.** Editing campaign goals switches the campaign to campaign-specific settings. Custom goals can bid on secondary actions. Purchase-only therefore clears any custom assignment and updates every existing category/origin row. It cannot synthesize missing PURCHASE goals or change the underlying actions. Assign or unassign a custom goal separately from creating or editing it.
-- **Reports.** Standard reports default to the last 30 completed days. Use inclusive YYYY-MM-DD pairs for reproducible results. With only an end date the range begins 29 days earlier. With only a start date it ends today. Historical reports retain paused and removed entities. CTR, average CPC, CPA and ROAS are null for zero denominators. Budget lost impression share is campaign-level. Conversion-action segmentation omits incompatible costs and clicks. Geographic names resolve at country level.
+- **Conversions.** The fork conservatively restricts GA4, Firebase, Floodlight, Universal Analytics and third-party app imports to primary/secondary and status changes. Edit names, values, counting, windows and other source-controlled fields at the source. Google may impose further restrictions. Edit manager-owned actions with the owner as target customer. A manager login alone does not transfer ownership.
+- **Google-managed conversions.** `conversions_list_conversion_actions` sets `is_system_managed` for `LEAD_FORM_SUBMIT`, the `GOOGLE_HOSTED` type and any action with `GOOGLE_HOSTED` origin. These rows show an empty `mutable_fields` hint. The update tool still submits eligible requests for Google to decide. If Google returns `mutate_error.MUTATE_NOT_ALLOWED`, the error explains that system actions cannot be edited through the API. Control bidding with `conversions_set_customer_conversion_goal` or `conversions_set_campaign_conversion_goals`.
+- **Goals.** Changing a campaign goal's biddable flag switches the campaign to campaign-specific settings. Matching flags alone leave inherited settings in place. Custom goals can bid on secondary actions. Purchase-only therefore clears any custom assignment even when all flags already match. It cannot synthesize missing PURCHASE goals or change the underlying actions. Assign or unassign a custom goal separately from creating or editing it.
+- **Reports.** Standard reports default to the last 30 completed days. Use inclusive YYYY-MM-DD pairs for reproducible results. With only an end date the range begins 29 days earlier. With only a start date it ends today. Historical reports retain paused and removed entities. CTR, average CPC, CPA and ROAS are null for zero denominators. Budget lost impression share is campaign-level. Conversion-action segmentation omits incompatible costs and clicks. Geographic results group by campaign, country and location type. Country names resolve in a separate lookup. Search terms report the query match type in `segments.search_term_match_type` and the matched keyword in `segments.keyword.info.text` and `segments.keyword.info.match_type`.
 - **History and recommendations.** Change events require a finite range within the last 30 calendar days including today and a limit of 1–10000. Local date checks use the server's current date. Recommendations are a current snapshot and reject date filters. They cannot be applied or dismissed here.
 - **Validation.** Offline tests use real v26 messages with mock services. Only Google can verify GAQL compatibility, policy and account eligibility. Run proposals in the intended account before enabling live writes.
 

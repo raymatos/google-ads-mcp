@@ -20,6 +20,7 @@ from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from ads_mcp.tools._mutate_helpers import (
     Session,
+    envelope,
     filters,
     numeric,
     quote,
@@ -93,11 +94,15 @@ def _run(
     limit,
     conversions_only=False,
 ):
+    if group is not None and "ad_group.id" not in dimensions:
+        dimensions = [*dimensions, "ad_group.id"]
     fields = dimensions + (_CONVERSIONS if conversions_only else _METRICS)
     rows = s.search(
         resource, fields, [_dates(start, end), *filters(campaign, group)], limit
     )
-    return rows if conversions_only else [derive_metrics(r) for r in rows]
+    if not conversions_only:
+        rows = [derive_metrics(r) for r in rows]
+    return envelope(rows, s.metadata.request_id)
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -231,7 +236,7 @@ def search_terms(
             "search_term_view.status",
             "segments.keyword.info.text",
             "segments.keyword.info.match_type",
-            "segments.match_type",
+            "segments.search_term_match_type",
         ],
         *args,
     )
@@ -309,7 +314,7 @@ def geo_performance(
     limit: int = 1000,
     login_customer_id: str | int | None = None,
 ):
-    """Break down performance by country and location type. Resolve geo
+    """Break down performance by campaign, country and location type. Resolve geo
     constant names in a second query. Use inclusive YYYY-MM-DD dates
     (default last 30 completed days), optional numeric campaign/ad group
     filters and a positive row limit. Cost is in account currency, CTR
@@ -317,15 +322,17 @@ def geo_performance(
     """
     s = Session(customer_id, login_customer_id)
     args = (start_date, end_date, campaign_id, ad_group_id, limit)
-    rows = _run(
+    result = _run(
         s,
         "geographic_view",
-        [
+        _CAMPAIGN
+        + [
             "geographic_view.country_criterion_id",
             "geographic_view.location_type",
         ],
         *args,
     )
+    rows = result["rows"]
     key = "geographic_view.country_criterion_id"
     ids = sorted({numeric(row[key]) for row in rows if row[key]})
     names = {}
@@ -338,7 +345,7 @@ def geo_performance(
         names.update({g["id"]: g["name"] for g in geos})
     for row in rows:
         row["country_name"] = names.get(row[key])
-    return rows
+    return result
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -417,13 +424,14 @@ def change_history(
             "new_resource",
         ]
     ]
-    return s.search(
+    rows = s.search(
         "change_event",
         fields,
         conditions,
         limit,
         "change_event.change_date_time DESC",
     )
+    return envelope(rows, s.metadata.request_id)
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -445,7 +453,7 @@ def list_recommendations(
             "Recommendations are a current snapshot. Omit date filters."
         )
     s = Session(customer_id, login_customer_id)
-    return s.rows(
+    return s.list_rows(
         "recommendation",
         ["resource_name", "type", "campaign", "ad_group", "impact"],
         _resource_filters(s, "recommendation", campaign_id, ad_group_id),

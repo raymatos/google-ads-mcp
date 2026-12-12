@@ -25,7 +25,7 @@ from google.ads.googleads.v26.services.types.google_ads_service import (
 from mcp.types import ToolAnnotations
 
 from ads_mcp import safety, utils
-from ads_mcp.tools._mutate_helpers import Session, quote
+from ads_mcp.tools._mutate_helpers import Session, envelope, quote
 
 server = FastMCP("accounts")
 
@@ -37,7 +37,7 @@ def get_account_details(
     """Read customer name, currency, time zone, manager and test flags,
     auto-tagging, tracking and conversion ownership, and current status.
     """
-    return Session(customer_id, login_customer_id).one(
+    return Session(customer_id, login_customer_id).list_rows(
         "customer",
         [
             "id",
@@ -56,6 +56,7 @@ def get_account_details(
             "conversion_tracking_setting.google_ads_conversion_customer",
             "conversion_tracking_setting.accepted_customer_data_terms",
         ],
+        limit=1,
     )
 
 
@@ -68,7 +69,7 @@ def list_client_accounts(
     """List the manager hierarchy with client IDs, names, status and depth.
     Level zero is the manager itself, one is a direct child.
     """
-    return Session(customer_id, login_customer_id).rows(
+    return Session(customer_id, login_customer_id).list_rows(
         "customer_client",
         [
             "client_customer",
@@ -105,11 +106,14 @@ def check_account_access(
     """Test the configured login route and direct access. Report read access,
     manager flag, role when the credential email matches
     customer_user_access, and a validate-only label creation probe per
-    route. No changes are submitted. A failed probe can also indicate
-    account restrictions.
+    route. Without a credential email, account_user_roles lists visible
+    user IDs and roles without identifying the caller. The write probe
+    (validate_only_succeeded) is the authoritative write-permission check.
+    No changes are submitted. Account restrictions can also block the probe.
     """
     manager = utils.get_login_customer_id(login_customer_id)
     results = []
+    request_id = None
     for login in ([manager, None] if manager else [None]):
         # An empty explicit login bypasses the optional manager environment default.
         s = Session(customer_id, login if login or not manager else "")
@@ -123,6 +127,7 @@ def check_account_access(
         results.append(result)
         try:
             result.update(s.one("customer", ["manager"]), read_access=True)
+            request_id = request_id or s.metadata.request_id
         except ToolError as exc:
             result["read_error"] = str(exc)
             continue
@@ -147,6 +152,12 @@ def check_account_access(
             result["role_error"] = (
                 "Credentials do not expose an authenticated email."
             )
+            try:
+                result["account_user_roles"] = s.rows(
+                    "customer_user_access", ["user_id", "access_role"]
+                )
+            except ToolError as exc:
+                result["account_user_roles_error"] = str(exc)
         request = MutateGoogleAdsRequest(
             customer_id=s.cid,
             validate_only=True,
@@ -162,13 +173,10 @@ def check_account_access(
         )
         try:
             s.service.mutate(request=request)
-            result.update(
-                validate_only_succeeded=True,
-                probe_request_id=s.metadata.request_id,
-            )
+            result["validate_only_succeeded"] = True
         except GoogleAdsException as exc:
             result.update(
                 validate_only_succeeded=False,
                 write_error=safety.format_error(exc),
             )
-    return results
+    return envelope(results, request_id)

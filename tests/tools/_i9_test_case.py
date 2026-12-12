@@ -55,3 +55,17 @@ class AdsTest(TestCase):
     @property
     def query(self):
         return self.service.search.call_args.kwargs["query"]
+
+    def search_responses(self, *responses):
+        """Simulate the request ID interceptor for successive search calls."""
+        replies = iter(responses)
+
+        def search(**kwargs):
+            request_id, rows = next(replies)
+            capture = self.client.get_service.call_args.kwargs["interceptors"][
+                -1
+            ]
+            capture.request_id = request_id
+            return rows
+
+        self.service.search.side_effect = search

@@ -9,7 +9,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "Test the configured login route and direct access. Report read access,\nmanager flag, role when the credential email matches\ncustomer_user_access, and a validate-only label creation probe per\nroute. No changes are submitted. A failed probe can also indicate\naccount restrictions.",
+      "description": "Test the configured login route and direct access. Report read access,\nmanager flag, role when the credential email matches\ncustomer_user_access, and a validate-only label creation probe per\nroute. Without a credential email, account_user_roles lists visible\nuser IDs and roles without identifying the caller. The write probe\n(validate_only_succeeded) is the authoritative write-permission check.\nNo changes are submitted. Account restrictions can also block the probe.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3792,7 +3792,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "List conversion actions, ownership, primary/secondary setting, counting,\nattribution, windows and value rules. mutable_fields is a\nconservative hint for this customer. A custom goal may bid on\nsecondary actions.",
+      "description": "List conversion actions, ownership, primary/secondary setting, counting,\nattribution, windows and value rules. is_system_managed flags Google-hosted\nactions. mutable_fields is a conservative hint for this customer.\nA custom goal may bid on secondary actions.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -4020,7 +4020,7 @@
         "destructiveHint": true,
         "readOnlyHint": false
       },
-      "description": "Switch to campaign-specific bidding by editing selected goals. Each\nobject needs category, origin and boolean biddable. Unlisted pairs\nand any assigned custom goal remain in place.\n\nPropose with validate_only=true. Show change_items and wait for approval\nbefore retrying in live mode with the same inputs,\nvalidate_only=false and the checksum.",
+      "description": "Changing a goal switches to campaign-specific bidding. Each\nobject needs category, origin and boolean biddable. Unlisted pairs\nand any assigned custom goal remain in place. Matching flags need no update.\n\nPropose with validate_only=true. Show change_items and wait for approval\nbefore retrying in live mode with the same inputs,\nvalidate_only=false and the checksum.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -4113,7 +4113,7 @@
         "destructiveHint": true,
         "readOnlyHint": false
       },
-      "description": "Switch one campaign to campaign-specific goals. Enable all PURCHASE\norigins, disable all other pairs and unassign any custom goal.\nRequires an existing PURCHASE row. Review every change before\nconfirming.\n\nPropose with validate_only=true. Show change_items and wait for approval\nbefore retrying in live mode with the same inputs,\nvalidate_only=false and the checksum.",
+      "description": "Enable all PURCHASE origins, disable all other pairs and unassign\nany custom goal.\nRequires an existing PURCHASE row. Only changes to biddable flags\nswitch to campaign-specific bidding. Review every change before\nconfirming.\n\nPropose with validate_only=true. Show change_items and wait for approval\nbefore retrying in live mode with the same inputs,\nvalidate_only=false and the checksum.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6815,7 +6815,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "Break down performance by country and location type. Resolve geo\nconstant names in a second query. Use inclusive YYYY-MM-DD dates\n(default last 30 completed days), optional numeric campaign/ad group\nfilters and a positive row limit. Cost is in account currency, CTR\nand ROAS are ratios.",
+      "description": "Break down performance by campaign, country and location type. Resolve geo\nconstant names in a second query. Use inclusive YYYY-MM-DD dates\n(default last 30 completed days), optional numeric campaign/ad group\nfilters and a positive row limit. Cost is in account currency, CTR\nand ROAS are ratios.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

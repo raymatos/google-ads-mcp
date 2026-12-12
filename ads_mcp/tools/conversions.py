@@ -16,10 +16,14 @@
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from google.ads.googleads.errors import GoogleAdsException
+from google.ads.googleads.v26.errors.types.mutate_error import MutateErrorEnum
 from mcp.types import ToolAnnotations
 from ads_mcp.tools._mutate_helpers import (
     Session,
     Batch,
+    envelope,
+    no_op,
     numeric,
     quote,
     present,
@@ -56,8 +60,14 @@ _GOAL = ["resource_name", "category", "origin", "biddable"]
 _CONFIG = ["resource_name", "goal_config_level", "custom_conversion_goal"]
 
 
-def _action_info(s, row):
-    kind = row["type"]
+def _is_system_managed(row):
+    return (
+        row["type"] in ("LEAD_FORM_SUBMIT", "GOOGLE_HOSTED")
+        or row["origin"] == "GOOGLE_HOSTED"
+    )
+
+
+def _action_fields(kind):
     imported = kind.startswith(
         (
             "GOOGLE_ANALYTICS_4_",
@@ -67,12 +77,7 @@ def _action_info(s, row):
             "THIRD_PARTY_APP_ANALYTICS_",
         )
     )
-    external = row["owner_customer"] != f"customers/{s.cid}"
-    return dict(
-        row,
-        is_ga4_import=kind.startswith("GOOGLE_ANALYTICS_4_"),
-        mutable_fields=[] if external else (_COMMON if imported else _MUTABLE),
-    )
+    return _COMMON if imported else _MUTABLE
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -82,15 +87,22 @@ def list_conversion_actions(
     login_customer_id: str | int | None = None,
 ):
     """List conversion actions, ownership, primary/secondary setting, counting,
-    attribution, windows and value rules. mutable_fields is a
-    conservative hint for this customer. A custom goal may bid on
-    secondary actions.
+    attribution, windows and value rules. is_system_managed flags Google-hosted
+    actions. mutable_fields is a conservative hint for this customer.
+    A custom goal may bid on secondary actions.
     """
     s = Session(customer_id, login_customer_id)
-    return [
-        _action_info(s, r)
-        for r in s.rows("conversion_action", _ACTION, limit=limit)
-    ]
+    rows = s.rows("conversion_action", _ACTION, limit=limit)
+    for row in rows:
+        row["is_ga4_import"] = row["type"].startswith("GOOGLE_ANALYTICS_4_")
+        row["is_system_managed"] = _is_system_managed(row)
+        external = row["owner_customer"] != f"customers/{s.cid}"
+        row["mutable_fields"] = (
+            []
+            if external or row["is_system_managed"]
+            else _action_fields(row["type"])
+        )
+    return envelope(rows, s.metadata.request_id)
 
 
 @server.tool(
@@ -125,19 +137,16 @@ def update_conversion_action(
     validate_only=false and the checksum.
     """
     b = Batch(customer_id, login_customer_id, validate_only, checksum)
-    row = _action_info(
-        b,
-        b.one(
-            "conversion_action",
-            _ACTION,
-            [f"conversion_action.id = {numeric(conversion_action_id)}"],
-        ),
+    row = b.one(
+        "conversion_action",
+        _ACTION,
+        [f"conversion_action.id = {numeric(conversion_action_id)}"],
     )
-    if not row["owner_customer"]:
+    if not row["owner_customer"] and not _is_system_managed(row):
         raise ToolError(
             "This system-defined action has no editable owner customer."
         )
-    if not row["mutable_fields"]:
+    if row["owner_customer"] and row["owner_customer"] != f"customers/{b.cid}":
         raise ToolError(
             f"Manager-owned conversion action. Edit from the owner account {row['owner_customer']}."
         )
@@ -154,17 +163,33 @@ def update_conversion_action(
         "click_through_lookback_window_days": click_through_lookback_window_days,
         "view_through_lookback_window_days": view_through_lookback_window_days,
     }
+    allowed = _action_fields(row["type"])
     forbidden = [
         key
         for key, value in fields.items()
-        if value is not None and key not in row["mutable_fields"]
+        if value is not None and key not in allowed
     ]
     if forbidden:
         raise ToolError(
             f"Imported {row['type']} action. Edit {', '.join(forbidden)} at the source. Only primary_for_goal and status are supported here."
         )
     b.update("conversion_action", row["resource_name"], fields, before=row)
-    return b.run()
+    try:
+        return b.run()
+    except ToolError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, GoogleAdsException) and any(
+            error.error_code.mutate_error
+            == MutateErrorEnum.MutateError.MUTATE_NOT_ALLOWED
+            for error in cause.failure.errors
+        ):
+            raise ToolError(
+                f"{exc}\nGoogle-managed/system conversion actions cannot be edited "
+                "through the API. Control bidding through customer or campaign "
+                "conversion goals with set_customer_conversion_goal or "
+                "set_campaign_conversion_goals."
+            ) from exc
+        raise
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -174,7 +199,7 @@ def list_customer_conversion_goals(
     """List account-default conversion goals by category and origin with their
     biddable flags.
     """
-    return Session(customer_id, login_customer_id).rows(
+    return Session(customer_id, login_customer_id).list_rows(
         "customer_conversion_goal", _GOAL
     )
 
@@ -246,7 +271,14 @@ def list_campaign_conversion_goals(
     (CUSTOMER or CAMPAIGN) and custom goal assignment.
     """
     s = Session(customer_id, login_customer_id)
-    return {"goals": _goals(s, campaign_id), "config": _config(s, campaign_id)}
+    goals = _goals(s, campaign_id)
+    goals_id = s.metadata.request_id
+    config = _config(s, campaign_id)
+    return {
+        "request_ids": {"goals": goals_id, "config": s.metadata.request_id},
+        "goals": goals,
+        "config": config,
+    }
 
 
 def _override(b, config):
@@ -293,35 +325,32 @@ def _apply_goals(b, campaign_id, goals=None):
         if key in desired:
             raise ToolError(f"Duplicate goal {key}.")
         desired[key] = goal["biddable"]
+    if not desired:
+        raise ToolError("Provide at least one category/origin pair.")
     for row in rows:
         key = (row["category"], row["origin"])
         if key in desired:
+            biddable = desired.pop(key)
+            if biddable == row["biddable"]:
+                continue
             b.update(
                 "campaign_conversion_goal",
                 row["resource_name"],
-                {"biddable": desired.pop(key)},
+                {"biddable": biddable},
                 before=row,
             )
-    if desired or not b.operations:
+    if desired:
         raise ToolError(
             f"Provide existing category/origin pairs. Unmatched goals: {list(desired)}"
         )
+    if not b.operations and not purchase_only:
+        return no_op()
     config = _config(b, campaign_id)
-    _override(b, config)
-    if config["custom_conversion_goal"]:
-        if purchase_only:
-            _assign(b, config, "")
-        else:
-            b.items.append(
-                pac.ChangeItem(
-                    "UPDATE",
-                    "conversion_goal_campaign_config",
-                    config["resource_name"],
-                    "Existing custom goal retained",
-                    config["custom_conversion_goal"],
-                )
-            )
-    return b.run()
+    if b.operations:
+        _override(b, config)
+    if purchase_only and config["custom_conversion_goal"]:
+        _assign(b, config, "")
+    return b.run() if b.operations else no_op()
 
 
 @server.tool(
@@ -335,9 +364,9 @@ def set_campaign_conversion_goals(
     validate_only: bool = True,
     checksum: str | None = None,
 ) -> str:
-    """Switch to campaign-specific bidding by editing selected goals. Each
+    """Changing a goal switches to campaign-specific bidding. Each
     object needs category, origin and boolean biddable. Unlisted pairs
-    and any assigned custom goal remain in place.
+    and any assigned custom goal remain in place. Matching flags need no update.
 
     Propose with validate_only=true. Show change_items and wait for approval
     before retrying in live mode with the same inputs,
@@ -360,9 +389,10 @@ def set_campaign_purchase_only_goals(
     validate_only: bool = True,
     checksum: str | None = None,
 ) -> str:
-    """Switch one campaign to campaign-specific goals. Enable all PURCHASE
-    origins, disable all other pairs and unassign any custom goal.
-    Requires an existing PURCHASE row. Review every change before
+    """Enable all PURCHASE origins, disable all other pairs and unassign
+    any custom goal.
+    Requires an existing PURCHASE row. Only changes to biddable flags
+    switch to campaign-specific bidding. Review every change before
     confirming.
 
     Propose with validate_only=true. Show change_items and wait for approval

@@ -42,7 +42,7 @@ def list_ad_groups(
     """List current ad groups with campaign, status, type, CPC, target CPA/ROAS
     and tracking settings.
     """
-    return Session(customer_id, login_customer_id).rows(
+    return Session(customer_id, login_customer_id).list_rows(
         "ad_group",
         [
             "resource_name",

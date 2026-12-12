@@ -18,7 +18,13 @@ from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from ads_mcp.tools import assets_mcp as server
 from ads_mcp.tools._criteria_helpers import validate_numeric_id_list
-from ads_mcp.tools._mutate_helpers import Session, Batch, choice, quote
+from ads_mcp.tools._mutate_helpers import (
+    Session,
+    Batch,
+    choice,
+    envelope,
+    quote,
+)
 
 _LEVELS = ("CUSTOMER", "CAMPAIGN", "AD_GROUP")
 _COLLECTIONS = {
@@ -38,7 +44,7 @@ def list_assets(
     """List assets with IDs and text, sitelink, callout or snippet content.
     Filter by v26 type such as IMAGE, TEXT, SITELINK or YOUTUBE_VIDEO.
     """
-    return Session(customer_id, login_customer_id).rows(
+    return Session(customer_id, login_customer_id).list_rows(
         "asset",
         [
             "resource_name",
@@ -120,13 +126,15 @@ def list_asset_links(
     """List non-removed CUSTOMER, CAMPAIGN or AD_GROUP asset associations.
     Filter by field type and optionally the campaign or ad group ID.
     """
-    return links(
-        Session(customer_id, login_customer_id),
+    session = Session(customer_id, login_customer_id)
+    rows = links(
+        session,
         choice(level, _LEVELS).lower(),
         target_id,
         field_type,
         limit,
     )
+    return envelope(rows, session.metadata.request_id)
 
 
 @server.tool(

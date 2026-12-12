@@ -117,7 +117,7 @@ def list_ads(
     """List ads with association status, ad ID, type, RSA copy and pins,
     destinations and tracking fields.
     """
-    return Session(customer_id, login_customer_id).rows(
+    return Session(customer_id, login_customer_id).list_rows(
         "ad_group_ad",
         [
             "resource_name",

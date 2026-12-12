@@ -22,6 +22,8 @@ from mcp.types import ToolAnnotations
 from ads_mcp.tools._mutate_helpers import (
     Session,
     Batch,
+    envelope,
+    no_op,
     quote,
     present,
     choice,
@@ -146,7 +148,8 @@ def list_campaigns(
             *_NETWORK,
         ]
     ]
-    return Session(customer_id, login_customer_id).search(
+    s = Session(customer_id, login_customer_id)
+    rows = s.search(
         "campaign",
         fields
         + [
@@ -157,6 +160,7 @@ def list_campaigns(
         filters(campaign_id),
         limit,
     )
+    return envelope(rows, s.metadata.request_id)
 
 
 @server.tool(
@@ -392,6 +396,12 @@ def update_campaign_budget(
     b = Batch(customer_id, login_customer_id, validate_only, checksum)
     if (campaign_id is None) == (budget_id is None):
         raise ToolError("Specify exactly one of campaign_id and budget_id.")
+    changes = present(
+        amount_micros=micros(daily_budget),
+        delivery_method=delivery_method,
+    )
+    if not changes:
+        raise ToolError("Provide daily_budget or delivery_method.")
     rn = (
         b.rn("campaignBudgets", budget_id)
         if budget_id is not None
@@ -399,14 +409,18 @@ def update_campaign_budget(
             "campaign_budget"
         ]
     )
-    b.update(
+    old = b.one(
         "campaign_budget",
-        rn,
-        {
-            "amount_micros": micros(daily_budget),
-            "delivery_method": delivery_method,
-        },
+        ["amount_micros", "delivery_method"],
+        [f"campaign_budget.resource_name = {quote(rn)}"],
     )
+    changes = {k: v for k, v in changes.items() if old[k] != v}
+    if not changes:
+        return no_op(
+            f"Current daily budget is {old['amount']} in account currency "
+            f"({old['amount_micros']} micros)."
+        )
+    b.update("campaign_budget", rn, changes, before=old)
     campaigns = b.rows(
         "campaign",
         ["id", "name"],

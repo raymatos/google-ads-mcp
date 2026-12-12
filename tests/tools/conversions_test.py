@@ -15,7 +15,10 @@
 """Conversion ownership, source constraints and campaign overrides."""
 
 import json
+from unittest.mock import MagicMock
 from fastmcp.exceptions import ToolError
+from google.ads.googleads.errors import GoogleAdsException
+from google.ads.googleads.v26.errors.types.errors import GoogleAdsFailure
 from google.ads.googleads.v26.services.types.google_ads_service import (
     GoogleAdsRow as Row,
 )
@@ -103,7 +106,7 @@ class ConversionTest(AdsTest):
             "FLOODLIGHT_ACTION",
         ):
             self.service.search.return_value = [action(kind)]
-            row = conversions.list_conversion_actions(CUSTOMER_ID)[0]
+            row = conversions.list_conversion_actions(CUSTOMER_ID)["rows"][0]
             self.assertEqual(
                 row["is_ga4_import"], kind.startswith("GOOGLE_ANALYTICS_4")
             )
@@ -133,7 +136,7 @@ class ConversionTest(AdsTest):
             action(owner="customers/9999999999")
         ]
         self.assertEqual(
-            conversions.list_conversion_actions(CUSTOMER_ID)[0][
+            conversions.list_conversion_actions(CUSTOMER_ID)["rows"][0][
                 "mutable_fields"
             ],
             [],
@@ -145,6 +148,67 @@ class ConversionTest(AdsTest):
                 CUSTOMER_ID, 1, primary_for_goal=False
             )
         self.service.mutate.assert_not_called()
+
+    def test_system_managed_is_a_hint(self):
+        hosted = action()
+        hosted.conversion_action.origin = "GOOGLE_HOSTED"
+        self.service.search.return_value = [
+            action("LEAD_FORM_SUBMIT"),
+            hosted,
+            action(),
+        ]
+        rows = conversions.list_conversion_actions(CUSTOMER_ID)["rows"]
+        self.assertEqual(
+            [r["is_system_managed"] for r in rows], [True, True, False]
+        )
+        self.assertEqual(rows[0]["mutable_fields"], [])
+        self.service.search.return_value = [hosted]
+        conversions.update_conversion_action(
+            CUSTOMER_ID, 1, primary_for_goal=False
+        )
+        self.service.mutate.assert_called_once()
+
+    def test_mutate_not_allowed_explains_goal_controls(self):
+        lead = action("LEAD_FORM_SUBMIT")
+        lead.conversion_action.origin = "GOOGLE_HOSTED"
+        self.service.search.return_value = [lead]
+        for code in (
+            {"mutate_error": "MUTATE_NOT_ALLOWED"},
+            {"request_error": "BAD_RESOURCE_ID"},
+        ):
+            failure = GoogleAdsFailure(
+                errors=[{"message": "rejected", "error_code": code}]
+            )
+            self.service.mutate.side_effect = GoogleAdsException(
+                MagicMock(),
+                MagicMock(),
+                GoogleAdsFailure.pb(failure),
+                "request-42",
+            )
+            with self.assertRaises(ToolError) as caught:
+                conversions.update_conversion_action(
+                    CUSTOMER_ID, 1, primary_for_goal=False
+                )
+            message = str(caught.exception)
+            self.assertIn("request-42", message)
+            self.assertIn("rejected", message)
+            if "mutate_error" in code:
+                self.assertIn("mutate_error.MUTATE_NOT_ALLOWED", message)
+                self.assertIn("Google-managed", message)
+                self.assertIn("set_customer_conversion_goal", message)
+                self.assertIn("set_campaign_conversion_goals", message)
+            else:
+                self.assertNotIn("Google-managed", message)
+        self.assertEqual(self.service.mutate.call_count, 2)
+
+    def test_campaign_goals_keep_section_request_ids(self):
+        self.search_responses(
+            ("a", [goal("PURCHASE", "WEBSITE", True)]), ("b", [config()])
+        )
+        data = conversions.list_campaign_conversion_goals(CUSTOMER_ID, 2)
+        self.assertEqual(data["request_ids"], {"goals": "a", "config": "b"})
+        self.assertNotIn("request_id", data["goals"][0])
+        self.assertNotIn("request_id", data["config"])
 
     def test_account_goal(self):
         self.service.search.return_value = [
@@ -184,7 +248,10 @@ class ConversionTest(AdsTest):
             conversions.set_campaign_conversion_goals(
                 CUSTOMER_ID,
                 2,
-                [dict(category="PURCHASE", origin="WEBSITE", biddable=True)],
+                [
+                    dict(category="PURCHASE", origin="WEBSITE", biddable=True),
+                    dict(category="CONTACT", origin="WEBSITE", biddable=True),
+                ],
             )
         )
         item, level = result["change_items"]
@@ -215,12 +282,13 @@ class ConversionTest(AdsTest):
             for item in data["change_items"]
         ]
         self.assertEqual(
-            changes[:3],
-            [("True", "False"), ("False", "True"), ("True", "True")],
+            changes[:2],
+            [("True", "False"), ("False", "True")],
         )
         self.assertEqual(changes[-1], (ROOT + "/customConversionGoals/3", ""))
-        self.assertEqual(len(self.operations), 4)
-        for op in self.operations[:3]:
+        self.assertEqual(len(changes), 4)
+        self.assertEqual(len(self.operations), 3)
+        for op in self.operations[:2]:
             self.assertEqual(
                 list(op.campaign_conversion_goal_operation.update_mask.paths),
                 ["biddable"],
@@ -233,6 +301,55 @@ class ConversionTest(AdsTest):
             ),
             ["custom_conversion_goal"],
         )
+
+    def test_matching_goals_skip_mutate(self):
+        rows = [
+            goal("PURCHASE", "WEBSITE", True),
+            goal("CONTACT", "WEBSITE", False),
+        ]
+        self.service.search.side_effect = [rows, rows, [config()]]
+        for result in (
+            conversions.set_campaign_conversion_goals(
+                CUSTOMER_ID,
+                2,
+                [dict(category="CONTACT", origin="WEBSITE", biddable=False)],
+            ),
+            conversions.set_campaign_purchase_only_goals(CUSTOMER_ID, 2),
+        ):
+            data = json.loads(result)
+            self.assertEqual(data["status"], "NO_OP")
+            self.assertIn("nothing to do", data["message"])
+            self.assertEqual(data["change_items"], [])
+        self.service.mutate.assert_not_called()
+
+    def test_matching_purchase_still_clears_custom_goal(self):
+        self.service.search.side_effect = [
+            [goal("PURCHASE", "WEBSITE", True)],
+            [config(ROOT + "/customConversionGoals/3")],
+        ]
+        data = json.loads(
+            conversions.set_campaign_purchase_only_goals(CUSTOMER_ID, 2)
+        )
+        self.assertEqual(len(data["change_items"]), 1)
+        self.assertEqual(len(self.operations), 1)
+        self.assertEqual(
+            list(
+                self.operations[
+                    0
+                ].conversion_goal_campaign_config_operation.update_mask.paths
+            ),
+            ["custom_conversion_goal"],
+        )
+
+    def test_empty_or_unmatched_goals_are_errors(self):
+        self.service.search.return_value = [goal("PURCHASE", "WEBSITE", True)]
+        for goals in (
+            [],
+            [dict(category="CONTACT", origin="WEBSITE", biddable=False)],
+        ):
+            with self.assertRaises(ToolError):
+                conversions.set_campaign_conversion_goals(CUSTOMER_ID, 2, goals)
+        self.service.mutate.assert_not_called()
 
     def test_no_purchase(self):
         self.service.search.return_value = [goal("CONTACT", "WEBSITE", True)]
