@@ -63,7 +63,9 @@ class TestUploadVideo(unittest.IsolatedAsyncioTestCase):
             self.mock_upload_session
         )
 
-    @patch.dict(os.environ, {}, clear=True)
+    @patch.dict(
+        os.environ, {"GOOGLE_ADS_MCP_MUTATION_MODE": "live"}, clear=True
+    )
     @patch("ads_mcp.utils.get_googleads_client")
     async def test_upload_video_asset(self, mock_get_client):
         """Tests that upload_video_asset proposes (validate_only=True) and uploads (validate_only=False)."""
@@ -144,7 +146,9 @@ class TestUploadVideo(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Successfully uploaded video", result)
             self.assertIn("ID: 456", result)
 
-    @patch.dict(os.environ, {}, clear=True)
+    @patch.dict(
+        os.environ, {"GOOGLE_ADS_MCP_MUTATION_MODE": "live"}, clear=True
+    )
     @patch("ads_mcp.utils.get_googleads_client")
     async def test_upload_video_content_type_mapping(self, mock_get_client):
         """Tests deterministic MIME type resolution for allowed video extensions."""
@@ -193,7 +197,9 @@ class TestUploadVideo(unittest.IsolatedAsyncioTestCase):
                     expected_mime,
                 )
 
-    @patch.dict(os.environ, {}, clear=True)
+    @patch.dict(
+        os.environ, {"GOOGLE_ADS_MCP_MUTATION_MODE": "live"}, clear=True
+    )
     @patch("ads_mcp.utils.get_googleads_client")
     async def test_upload_video_asset_real_client_resumable_session(
         self, mock_get_client
@@ -282,7 +288,9 @@ class TestUploadVideo(unittest.IsolatedAsyncioTestCase):
                 "upload, finalize",
             )
 
-    @patch.dict(os.environ, {}, clear=True)
+    @patch.dict(
+        os.environ, {"GOOGLE_ADS_MCP_MUTATION_MODE": "live"}, clear=True
+    )
     @patch("ads_mcp.utils.get_googleads_client")
     async def test_upload_video_asset_upload_error(self, mock_get_client):
         """Tests that resumable upload errors surface as a ToolError."""
@@ -316,7 +324,9 @@ class TestUploadVideo(unittest.IsolatedAsyncioTestCase):
                     checksum=checksum,
                 )
 
-    @patch.dict(os.environ, {}, clear=True)
+    @patch.dict(
+        os.environ, {"GOOGLE_ADS_MCP_MUTATION_MODE": "live"}, clear=True
+    )
     @patch("ads_mcp.utils.get_googleads_client")
     async def test_upload_video_asset_checksum_and_toctou_enforcement(
         self, mock_get_client
@@ -382,7 +392,9 @@ class TestUploadVideo(unittest.IsolatedAsyncioTestCase):
                 )
             self.mock_youtube_service.create_you_tube_video_upload.assert_not_called()
 
-    @patch.dict(os.environ, {}, clear=True)
+    @patch.dict(
+        os.environ, {"GOOGLE_ADS_MCP_MUTATION_MODE": "live"}, clear=True
+    )
     @patch("ads_mcp.utils.get_googleads_client")
     async def test_upload_video_validation_and_security_errors(
         self, mock_get_client

@@ -31,6 +31,7 @@ from ads_mcp.mcp_header_interceptor import MCPHeaderInterceptor
 from ads_mcp.tools import create_asset
 
 
+@patch.dict("os.environ", GOOGLE_ADS_MCP_MUTATION_MODE="live")
 class TestCreateAsset(unittest.TestCase):
     """Test cases for the create asset tool."""
 
@@ -112,7 +113,9 @@ class TestCreateAsset(unittest.TestCase):
         self.assertIn("Successfully created asset", result)
         self.assertIn("ID: 456", result)
 
-    @patch.dict(os.environ, {}, clear=True)
+    @patch.dict(
+        os.environ, {"GOOGLE_ADS_MCP_MUTATION_MODE": "live"}, clear=True
+    )
     @patch("ads_mcp.utils.get_googleads_client")
     def test_create_image_asset_local(self, mock_get_client):
         """Tests creating an IMAGE asset from a real temporary local file."""

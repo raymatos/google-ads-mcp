@@ -40,6 +40,7 @@ from ads_mcp.mcp_header_interceptor import MCPHeaderInterceptor
 from ads_mcp.tools import labels
 
 
+@patch.dict("os.environ", GOOGLE_ADS_MCP_MUTATION_MODE="live")
 class TestLabels(unittest.TestCase):
     """Test cases for the label management tools."""
 

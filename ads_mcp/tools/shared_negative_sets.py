@@ -356,6 +356,7 @@ def manage_shared_negative_sets(
         validate_only: If True (default), validates the request, runs guardrail checks, and returns proposed `change_items` and a `checksum` without mutating the account. If False, requires `checksum` from a prior `validate_only=True` call to commit the mutation.
         checksum: Checksum of the validated operation returned by a prior `validate_only=True` call. Required when `validate_only=False`.
     """
+    pac.check_mutation(validate_only)
     cleaned_customer_id = utils.clean_customer_id(customer_id)
     if not cleaned_customer_id:
         raise ToolError("Error: 'customer_id' must contain digits.")

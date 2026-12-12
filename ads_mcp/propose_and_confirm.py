@@ -29,7 +29,7 @@ from google.ads.googleads.errors import GoogleAdsException
 from google.protobuf.message import Message as PbMessage
 import proto
 
-from ads_mcp import utils
+from ads_mcp.safety import check_mutation, format_error
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +257,7 @@ def format_proposal_response(
 def _format_exception(error_prefix: str, exc: Exception) -> str:
     """Formats GoogleAdsException or generic Exception with error_prefix."""
     if isinstance(exc, GoogleAdsException):
-        return f"{error_prefix}:\n{utils.format_google_ads_error(exc)}"
+        return f"{error_prefix}:\n{format_error(exc)}"
     return f"{error_prefix}: {exc}"
 
 
@@ -288,6 +288,7 @@ def propose_and_confirm(
          constant time before executing any mutation.
       2. Calls ``commit_fn()`` to commit the mutation and returns its result.
     """
+    check_mutation(validate_only)
     expected_checksum = compute_checksum(customer_id, operation_payload)
 
     if validate_only:

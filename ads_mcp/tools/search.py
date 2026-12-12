@@ -14,6 +14,7 @@
 
 """Tools for exposing the API Search method to the MCP server."""
 
+import inspect
 from typing import Any, Dict, List
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
@@ -101,8 +102,11 @@ def _search_tool_description() -> str:
     except FileNotFoundError:
         utils.logger.error("The specified file was not found.")
 
+    # Normalize indentation before adding unindented hints (Python 3.11/3.12).
     return f"""
-{search.__doc__}
+{inspect.cleandoc(search.__doc__)}
+
+
 
 ### Hints
     Language Grammar can be found at https://developers.google.com/google-ads/api/docs/query/grammar

@@ -16,7 +16,7 @@
 
 import json
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from fastmcp.exceptions import ToolError
 from google.ads.googleads.errors import GoogleAdsException
@@ -31,6 +31,7 @@ from ads_mcp import propose_and_confirm as pac
 from ads_mcp import utils
 
 
+@patch.dict("os.environ", GOOGLE_ADS_MCP_MUTATION_MODE="live")
 class TestProposeAndConfirm(unittest.TestCase):
     """Tests for ads_mcp.propose_and_confirm."""
 

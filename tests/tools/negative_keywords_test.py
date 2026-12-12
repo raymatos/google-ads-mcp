@@ -198,6 +198,7 @@ class TestKeywordConflictMatching(unittest.TestCase):
         self.assertFalse(helpers.is_single_word_broad("free", "EXACT"))
 
 
+@patch.dict("os.environ", GOOGLE_ADS_MCP_MUTATION_MODE="live")
 class TestManageNegativeKeywords(unittest.TestCase):
     """Test cases for criteria_manage_negative_keywords."""
 

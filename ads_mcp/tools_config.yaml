@@ -10,3 +10,11 @@ namespaces:
   labels: true
   assets: true
   criteria: true
+  accounts: true
+  campaigns: true
+  ad_groups: true
+  keywords: true
+  ads: true
+  pmax: true
+  conversions: true
+  reports: true

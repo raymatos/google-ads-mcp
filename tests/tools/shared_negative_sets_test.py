@@ -114,6 +114,7 @@ def _make_account_criterion_row(
     )
 
 
+@patch.dict("os.environ", GOOGLE_ADS_MCP_MUTATION_MODE="live")
 class TestManageSharedNegativeSets(unittest.TestCase):
     """Test cases for criteria_manage_shared_negative_sets."""
 

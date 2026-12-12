@@ -108,6 +108,7 @@ mcp.add_middleware(
 def initialize_and_mount_tools(parent_mcp: FastMCP) -> None:
     """Loads the tools configuration and dynamically mounts the tools sub-servers."""
     from ads_mcp.config import ToolsConfig
+    from ads_mcp.safety import mutation_mode
     import importlib
     import pkgutil
     import ads_mcp.tools as tools_pkg
@@ -134,21 +135,34 @@ def initialize_and_mount_tools(parent_mcp: FastMCP) -> None:
                     )
                 sub_servers[category] = attr_val
 
+    read_only = mutation_mode() == "read_only"
     config = ToolsConfig.load()
 
     for category, sub_mcp in sub_servers.items():
         if not config.is_namespace_enabled(category):
             continue
 
-        # Filter disabled tools inside the sub-server before mounting
-        tool_names = []
-        for key, val in sub_mcp.local_provider._components.items():
-            if key.startswith("tool:"):
-                tool_names.append(val.name)
-
-        for name in tool_names:
-            if not config.is_tool_enabled(category, name):
-                sub_mcp.local_provider.remove_tool(name)
+        # Filter a private mount so subsequent servers keep the full catalog.
+        tools = [
+            val
+            for key, val in sub_mcp.local_provider._components.items()
+            if key.startswith("tool:")
+        ]
+        enabled = [
+            tool
+            for tool in tools
+            if config.is_tool_enabled(category, tool.name)
+            and (
+                not read_only
+                or (
+                    tool.annotations and tool.annotations.read_only_hint is True
+                )
+            )
+        ]
+        if len(enabled) != len(tools):
+            sub_mcp = FastMCP(category)
+            for tool in enabled:
+                sub_mcp.add_tool(tool)
 
         # Determine prefix/namespace
         namespace_prefix = config.get_namespace_prefix(category)

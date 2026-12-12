@@ -22,7 +22,8 @@ from typing import Any
 from fastmcp.exceptions import ToolError
 from google.ads.googleads.errors import GoogleAdsException
 from mcp.types import ToolAnnotations
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
+from ads_mcp.tools._keyword_notation import normalize_keyword
 
 from ads_mcp import propose_and_confirm as pac
 from ads_mcp.tools import criteria_mcp
@@ -61,7 +62,7 @@ class NegativeKeywordInput(TypedDict):
     """A single negative keyword specification with text and match type."""
 
     text: str
-    match_type: KeywordMatchType
+    match_type: NotRequired[KeywordMatchType]
 
 
 _LEVEL_CONFIGS: dict[str, dict[str, str]] = {
@@ -114,7 +115,6 @@ def _normalize_keywords(
 
     normalized: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
-    valid_match_types = set(KeywordMatchType.__members__)
 
     for idx, item in enumerate(keywords):
         if not isinstance(item, dict):
@@ -128,18 +128,7 @@ def _normalize_keywords(
             raise ToolError(
                 f"Error: keywords[{idx}].text must be a non-empty string."
             )
-        match_upper = (
-            raw_match.value
-            if isinstance(raw_match, Enum)
-            else (
-                str(raw_match).strip().upper() if raw_match is not None else ""
-            )
-        )
-        if match_upper not in valid_match_types:
-            raise ToolError(
-                f"Error: Invalid match_type '{raw_match}' at keywords[{idx}]. "
-                "Must be one of: EXACT, PHRASE, BROAD."
-            )
+        text, match_upper = normalize_keyword(text, raw_match)
         dedup_key = (text.lower(), match_upper)
         if dedup_key in seen:
             raise ToolError(
@@ -305,6 +294,7 @@ def manage_negative_keywords(
 ) -> str:
     """Manages negative keywords across Campaigns, Ad Groups, and Shared Sets.
 
+    Use [text] for EXACT or "text" for PHRASE to infer match_type.
     Supports batch `CREATE` and `REMOVE` operations (removing criteria always uses
     `operation='REMOVE'`, never UPDATE). Enforces least-privilege safety: `REMOVE`
     verifies targets are negative keywords and refuses to remove positive keywords
@@ -339,6 +329,7 @@ def manage_negative_keywords(
         validate_only: If True (default), validates the request, runs guardrail checks, and returns proposed `change_items` and a `checksum` without committing changes. If False, requires `checksum` from a prior `validate_only=True` call to commit the mutation.
         checksum: Checksum of the validated operation returned by a prior `validate_only=True` call. Required when `validate_only=False`.
     """
+    pac.check_mutation(validate_only)
     cleaned_customer_id = utils.clean_customer_id(customer_id)
     if not cleaned_customer_id:
         raise ToolError("Error: 'customer_id' must contain digits.")

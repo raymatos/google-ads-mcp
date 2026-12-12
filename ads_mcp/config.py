@@ -35,6 +35,14 @@ ALL_CATEGORIES = [
     "labels",
     "assets",
     "criteria",
+    "accounts",
+    "campaigns",
+    "ad_groups",
+    "keywords",
+    "ads",
+    "pmax",
+    "conversions",
+    "reports",
 ]
 
 

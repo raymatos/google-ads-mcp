@@ -16,9 +16,9 @@ import json
 import os
 import sys
 from tests.smoke import smoke_utils
-from google.genai import types
 
 try:
+    from google.genai import types
     from tests.smoke import llm_sender
 except ImportError:
     llm_sender = None

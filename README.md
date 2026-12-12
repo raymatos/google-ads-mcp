@@ -1,5 +1,7 @@
 # Google Ads MCP Server
 
+> **i9 fork** — Live writes are disabled by default. See the [fork guide](docs/i9-fork.md) for campaign management, reports, mutation modes and deployment.
+
 An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server that enables LLMs and AI agents to query and manage [Google Ads](https://developers.google.com/google-ads/api) accounts.
 
 ## Table of Contents
